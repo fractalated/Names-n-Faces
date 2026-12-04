@@ -285,6 +285,15 @@ input[type="text"], input[type="password"], input[type="email"], select {
 .deck-tile-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; font-family: var(--sans); }
 .deck-tile-actions a, .deck-tile-actions button { font-family: var(--sans); font-style: normal; font-size: 0.8rem; padding: 6px 10px; }
 
+/* deck-combine.html: the "Include these decks" checklist. */
+.source-deck-tools { display: flex; gap: 8px; margin: 4px 0 10px; }
+.source-deck-tools button { font-size: 0.8rem; padding: 5px 10px; }
+.source-deck-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.source-deck-option { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; font-family: var(--sans); }
+.source-deck-option:hover { background: rgba(88,45,131,0.06); }
+.source-deck-option input { width: auto; margin-top: 3px; }
+.source-deck-option small { display: block; color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
+
 .roster-item-selectable { cursor: pointer; display: block; }
 .roster-item-selectable input { margin-bottom: 6px; width: auto; }
 

@@ -116,7 +116,8 @@ async function init() {
   const builtIn = findBuiltInDeck(deckId);
   if (!builtIn) {
     const editLink = document.getElementById("edit-link");
-    editLink.href = `deck-edit.html?d=${encodeURIComponent(deckId)}`;
+    // A combined deck is edited by choosing its decks, not its students.
+    editLink.href = `${data.isCombined ? "deck-combine.html" : "deck-edit.html"}?d=${encodeURIComponent(deckId)}`;
     editLink.classList.remove("hidden");
   }
   document.getElementById("subtitle").textContent = `${data.cards.length} student${data.cards.length === 1 ? "" : "s"}`;

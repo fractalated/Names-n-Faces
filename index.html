@@ -116,6 +116,11 @@ async function render() {
 
   const decks = await loadDecks();
   const grid = document.getElementById("deck-grid");
+  // Combined decks ("All Of My Students" — see deck-combine.js) come right
+  // after the built-ins, then ordinary class decks. Combining only makes
+  // sense once there are at least two class decks to put together.
+  const combinedDecks = decks.filter((d) => d.isCombined);
+  const classDecks = decks.filter((d) => !d.isCombined);
   // The built-in decks (All Students, then one per grade — see
   // BUILT_IN_DECKS in app.js) come first for everyone — Practice/View All
   // only, no Edit/Delete.
@@ -129,7 +134,18 @@ async function render() {
         </div>
       </div>
     `).join("") +
-    decks.map((d) => `
+    combinedDecks.map((d) => `
+      <div class="deck-tile" data-deck-id="${escapeHtml(d.id)}">
+        <a class="deck-tile-link" href="deck.html?d=${d.id}">${escapeHtml(d.label)}<small>${d.entryCount} student${d.entryCount === 1 ? "" : "s"} from ${d.sourceDeckIds.length} deck${d.sourceDeckIds.length === 1 ? "" : "s"}</small></a>
+        <div class="deck-tile-actions">
+          <a href="deck.html?d=${d.id}" class="btn">Practice</a>
+          <a href="deck-view.html?d=${d.id}" class="secondary btn">View All</a>
+          <a href="deck-combine.html?d=${d.id}" class="secondary btn">Edit</a>
+          <button class="danger delete-deck-btn">Delete</button>
+        </div>
+      </div>
+    `).join("") +
+    classDecks.map((d) => `
       <div class="deck-tile" data-deck-id="${escapeHtml(d.id)}">
         <a class="deck-tile-link" href="deck.html?d=${d.id}">${escapeHtml(d.label)}<small>${d.entryCount} student${d.entryCount === 1 ? "" : "s"}</small></a>
         <div class="deck-tile-actions">
@@ -140,14 +156,20 @@ async function render() {
         </div>
       </div>
     `).join("") +
-    `<a class="collection-tile all" href="deck-builder.html">+ Create New Deck</a>`;
+    `<a class="collection-tile all" href="deck-builder.html">+ Create New Deck</a>` +
+    (classDecks.length >= 2
+      ? `<a class="collection-tile" href="deck-combine.html">+ Combine My Decks<small>e.g. All Of My Students</small></a>`
+      : "");
 
   grid.querySelectorAll(".delete-deck-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const tile = btn.closest(".deck-tile");
       const deckId = tile.dataset.deckId;
       const label = tile.querySelector(".deck-tile-link").firstChild.textContent.trim();
-      if (!confirm(`Delete the deck "${label}"? This cannot be undone.`)) return;
+      // Deleting a class deck also drops it out of any combined deck.
+      const usedBy = combinedDecks.filter((c) => c.sourceDeckIds.includes(deckId)).map((c) => `"${c.label}"`);
+      const note = usedBy.length ? ` Its students will also leave ${usedBy.join(" and ")} unless they're in another deck it includes.` : "";
+      if (!confirm(`Delete the deck "${label}"? This cannot be undone.${note}`)) return;
       await apiFetch(`/api/decks/${deckId}`, { method: "DELETE" });
       await loadDecks(true);
       render();

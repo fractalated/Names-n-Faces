@@ -215,6 +215,76 @@ async function deleteR2KeysChunked(bucket, keys) {
   }
 }
 
+// ---------- Combined decks ("All Of My Students") ----------
+// A combined deck holds no entries of its own; it is the live union of other
+// decks the same user owns (deck_sources), so a student added to one of
+// those decks later shows up in it with nothing to re-sync. Only the user's
+// own ordinary decks can be sources — never another user's, never a
+// built-in (those aren't rows), never another combined deck (no nesting).
+
+// One combined-deck card per student: keyed by the bound master student, or,
+// for an entry not bound to a current master row, by its normalized raw name.
+function combinedCardKey(row) {
+  return row.master_id ? `id:${row.master_id}` : `raw:${normalizeNameKey(row.raw_name_text)}`;
+}
+
+// Returns {ids} (deduplicated) or {error}.
+async function validateSourceDecks(env, userId, sourceDeckIds) {
+  if (!Array.isArray(sourceDeckIds)) return { error: "Pick at least one deck to include" };
+  const ids = [...new Set(sourceDeckIds.map((id) => (id || "").toString()).filter(Boolean))];
+  if (ids.length === 0) return { error: "Pick at least one deck to include" };
+  const placeholders = ids.map(() => "?").join(", ");
+  const { results } = await env.DB.prepare(
+    `SELECT id FROM decks WHERE user_id = ? AND is_combined = 0 AND id IN (${placeholders})`
+  ).bind(userId, ...ids).all();
+  if (results.length !== ids.length) return { error: "One of those decks no longer exists" };
+  return { ids };
+}
+
+// Cards for a combined deck: every entry of every source deck, one card per
+// student (combinedCardKey). Sorted A–Z by last name, then first, like the
+// built-in decks.
+async function combinedDeckCards(env, userId, deckId) {
+  const { results } = await env.DB.prepare(`
+    SELECT de.id AS entry_id, de.raw_name_text, ms.id AS master_id, ms.name AS master_name,
+           ms.disambiguator, ms.grade, ms.photo_key IS NOT NULL AS has_photo
+    FROM deck_sources ds
+    JOIN decks src ON src.id = ds.source_deck_id AND src.user_id = ?
+    JOIN deck_entries de ON de.deck_id = src.id
+    LEFT JOIN master_students ms ON ms.id = de.master_student_id
+    WHERE ds.deck_id = ?
+    ORDER BY de.created_at
+  `).bind(userId, deckId).all();
+  const seen = new Set();
+  const cards = [];
+  for (const r of results) {
+    const key = combinedCardKey(r);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cards.push({
+      id: r.entry_id,
+      name: r.master_name || r.raw_name_text,
+      disambiguator: r.disambiguator || null,
+      grade: r.grade ?? null,
+      hasPhoto: !!r.has_photo,
+      photoUrl: r.master_id ? `/api/master/photo/${r.master_id}` : null,
+      masterStudentId: r.master_id || null,
+    });
+  }
+  const sortKey = (name) => {
+    const idx = name.indexOf(",");
+    return idx === -1
+      ? [normalizeNameKey(name), ""]
+      : [normalizeNameKey(name.slice(0, idx)), normalizeNameKey(name.slice(idx + 1))];
+  };
+  cards.sort((a, b) => {
+    const [al, af] = sortKey(a.name), [bl, bf] = sortKey(b.name);
+    return al.localeCompare(bl) || af.localeCompare(bf)
+      || (a.disambiguator || "").localeCompare(b.disambiguator || "");
+  });
+  return cards;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -518,19 +588,69 @@ export default {
     // ---------- Decks (per-user, reference the shared master database) ----------
 
     if (pathname === "/api/decks" && request.method === "GET") {
-      const { results } = await env.DB.prepare(`
-        SELECT d.id, d.label, d.created_at,
-          (SELECT COUNT(*) FROM deck_entries WHERE deck_entries.deck_id = d.id) AS entry_count
-        FROM decks d WHERE d.user_id = ? ORDER BY d.created_at DESC
-      `).bind(auth.userId).all();
-      const decks = results.map((d) => ({ id: d.id, label: d.label, entryCount: d.entry_count, createdAt: d.created_at }));
+      const [{ results }, { results: sourceRows }, { results: combinedRows }] = await env.DB.batch([
+        env.DB.prepare(`
+          SELECT d.id, d.label, d.created_at, d.is_combined,
+            (SELECT COUNT(*) FROM deck_entries WHERE deck_entries.deck_id = d.id) AS entry_count
+          FROM decks d WHERE d.user_id = ? ORDER BY d.created_at DESC
+        `).bind(auth.userId),
+        env.DB.prepare(`
+          SELECT ds.deck_id, ds.source_deck_id FROM deck_sources ds
+          JOIN decks d ON d.id = ds.deck_id WHERE d.user_id = ?
+        `).bind(auth.userId),
+        // Every entry each combined deck draws from — its count is its
+        // distinct students (combinedCardKey, same as combinedDeckCards), not
+        // a row count, so a student in two of its decks counts once.
+        env.DB.prepare(`
+          SELECT ds.deck_id, de.raw_name_text, ms.id AS master_id
+          FROM deck_sources ds
+          JOIN decks d ON d.id = ds.deck_id AND d.user_id = ?
+          JOIN decks src ON src.id = ds.source_deck_id AND src.user_id = ?
+          JOIN deck_entries de ON de.deck_id = src.id
+          LEFT JOIN master_students ms ON ms.id = de.master_student_id
+        `).bind(auth.userId, auth.userId),
+      ]);
+      const sourcesByDeck = new Map();
+      for (const r of sourceRows) {
+        if (!sourcesByDeck.has(r.deck_id)) sourcesByDeck.set(r.deck_id, []);
+        sourcesByDeck.get(r.deck_id).push(r.source_deck_id);
+      }
+      const combinedKeys = new Map();
+      for (const r of combinedRows) {
+        if (!combinedKeys.has(r.deck_id)) combinedKeys.set(r.deck_id, new Set());
+        combinedKeys.get(r.deck_id).add(combinedCardKey(r));
+      }
+      const decks = results.map((d) => ({
+        id: d.id, label: d.label, createdAt: d.created_at,
+        entryCount: d.is_combined ? (combinedKeys.get(d.id)?.size || 0) : d.entry_count,
+        isCombined: !!d.is_combined,
+        ...(d.is_combined ? { sourceDeckIds: sourcesByDeck.get(d.id) || [] } : {}),
+      }));
       return json({ decks }, 200, env);
     }
 
     if (pathname === "/api/decks" && request.method === "POST") {
-      const { label, entries } = await request.json().catch(() => ({}));
+      const { label, entries, sourceDeckIds } = await request.json().catch(() => ({}));
       const trimmedLabel = (label || "").toString().trim();
       if (!trimmedLabel) return json({ error: "A deck name is required" }, 400, env);
+
+      // A combined deck ("All Of My Students") — no entries of its own, just
+      // the list of the user's decks it draws from (see combinedDeckCards).
+      if (sourceDeckIds !== undefined) {
+        const checked = await validateSourceDecks(env, auth.userId, sourceDeckIds);
+        if (checked.error) return json({ error: checked.error }, 400, env);
+        const deckId = crypto.randomUUID();
+        await env.DB.batch([
+          env.DB.prepare(
+            "INSERT INTO decks (id, user_id, label, created_at, is_combined) VALUES (?, ?, ?, ?, 1)"
+          ).bind(deckId, auth.userId, trimmedLabel, Date.now()),
+          ...checked.ids.map((sourceId) => env.DB.prepare(
+            "INSERT INTO deck_sources (deck_id, source_deck_id) VALUES (?, ?)"
+          ).bind(deckId, sourceId)),
+        ]);
+        return json({ id: deckId, label: trimmedLabel, isCombined: true }, 201, env);
+      }
+
       if (!Array.isArray(entries) || entries.length === 0) {
         return json({ error: "At least one name is required" }, 400, env);
       }
@@ -554,9 +674,13 @@ export default {
     const deckCardsMatch = pathname.match(/^\/api\/decks\/([\w-]+)\/cards$/);
     if (deckCardsMatch && request.method === "GET") {
       const deck = await env.DB.prepare(
-        "SELECT id, label FROM decks WHERE id = ? AND user_id = ?"
+        "SELECT id, label, is_combined FROM decks WHERE id = ? AND user_id = ?"
       ).bind(deckCardsMatch[1], auth.userId).first();
       if (!deck) return json({ error: "Not found" }, 404, env);
+      if (deck.is_combined) {
+        const cards = await combinedDeckCards(env, auth.userId, deck.id);
+        return json({ label: deck.label, cards, isCombined: true }, 200, env);
+      }
       const { results } = await env.DB.prepare(`
         SELECT de.id AS entry_id, de.raw_name_text, ms.id AS master_id, ms.name AS master_name,
                ms.disambiguator, ms.grade, ms.photo_key IS NOT NULL AS has_photo
@@ -611,7 +735,7 @@ export default {
     const deckEntriesMatch = pathname.match(/^\/api\/decks\/([\w-]+)\/entries$/);
     if (deckEntriesMatch && request.method === "POST") {
       const deck = await env.DB.prepare(
-        "SELECT id FROM decks WHERE id = ? AND user_id = ?"
+        "SELECT id FROM decks WHERE id = ? AND user_id = ? AND is_combined = 0"
       ).bind(deckEntriesMatch[1], auth.userId).first();
       if (!deck) return json({ error: "Not found" }, 404, env);
       const { rawName, masterStudentId } = await request.json().catch(() => ({}));
@@ -641,7 +765,7 @@ export default {
     const deckEntryMatch = pathname.match(/^\/api\/decks\/([\w-]+)\/entries\/([\w-]+)$/);
     if (deckEntryMatch && request.method === "DELETE") {
       const deck = await env.DB.prepare(
-        "SELECT id FROM decks WHERE id = ? AND user_id = ?"
+        "SELECT id FROM decks WHERE id = ? AND user_id = ? AND is_combined = 0"
       ).bind(deckEntryMatch[1], auth.userId).first();
       if (!deck) return json({ error: "Not found" }, 404, env);
       await env.DB.prepare(
@@ -658,7 +782,7 @@ export default {
     // to a row that exists; never creates one or touches raw_name_text.
     if (deckEntryMatch && request.method === "PATCH") {
       const deck = await env.DB.prepare(
-        "SELECT id FROM decks WHERE id = ? AND user_id = ?"
+        "SELECT id FROM decks WHERE id = ? AND user_id = ? AND is_combined = 0"
       ).bind(deckEntryMatch[1], auth.userId).first();
       if (!deck) return json({ error: "Not found" }, 404, env);
       const { masterStudentId } = await request.json().catch(() => ({}));
@@ -679,23 +803,51 @@ export default {
     }
 
     const deckMatch = pathname.match(/^\/api\/decks\/([\w-]+)$/);
+    // Renames a deck ({label}) and/or, for a combined deck only, replaces
+    // the list of decks it draws from ({sourceDeckIds}).
     if (deckMatch && request.method === "PATCH") {
-      const { label } = await request.json().catch(() => ({}));
-      const trimmedLabel = (label || "").toString().trim();
-      if (!trimmedLabel) return json({ error: "A deck name is required" }, 400, env);
-      const result = await env.DB.prepare(
-        "UPDATE decks SET label = ? WHERE id = ? AND user_id = ?"
-      ).bind(trimmedLabel, deckMatch[1], auth.userId).run();
-      if (result.meta.changes === 0) return json({ error: "Not found" }, 404, env);
-      return json({ ok: true, label: trimmedLabel }, 200, env);
+      const { label, sourceDeckIds } = await request.json().catch(() => ({}));
+      const deck = await env.DB.prepare(
+        "SELECT id, label, is_combined FROM decks WHERE id = ? AND user_id = ?"
+      ).bind(deckMatch[1], auth.userId).first();
+      if (!deck) return json({ error: "Not found" }, 404, env);
+      if (label === undefined && sourceDeckIds === undefined) {
+        return json({ error: "A deck name is required" }, 400, env);
+      }
+      const stmts = [];
+      let newLabel = deck.label;
+      if (label !== undefined) {
+        newLabel = (label || "").toString().trim();
+        if (!newLabel) return json({ error: "A deck name is required" }, 400, env);
+        stmts.push(env.DB.prepare("UPDATE decks SET label = ? WHERE id = ?").bind(newLabel, deck.id));
+      }
+      if (sourceDeckIds !== undefined) {
+        if (!deck.is_combined) return json({ error: "Only a combined deck draws from other decks" }, 400, env);
+        const checked = await validateSourceDecks(env, auth.userId, sourceDeckIds);
+        if (checked.error) return json({ error: checked.error }, 400, env);
+        stmts.push(env.DB.prepare("DELETE FROM deck_sources WHERE deck_id = ?").bind(deck.id));
+        for (const sourceId of checked.ids) {
+          stmts.push(env.DB.prepare(
+            "INSERT INTO deck_sources (deck_id, source_deck_id) VALUES (?, ?)"
+          ).bind(deck.id, sourceId));
+        }
+      }
+      await env.DB.batch(stmts);
+      return json({ ok: true, label: newLabel }, 200, env);
     }
     if (deckMatch && request.method === "DELETE") {
       const row = await env.DB.prepare(
         "SELECT id FROM decks WHERE id = ? AND user_id = ?"
       ).bind(deckMatch[1], auth.userId).first();
       if (row) {
+        // A deleted deck simply drops out of any combined deck that
+        // included it (and a deleted combined deck's own source list goes
+        // with it) — the source decks themselves are never touched.
         await env.DB.batch([
           env.DB.prepare("DELETE FROM deck_entries WHERE deck_id = ?").bind(deckMatch[1]),
+          env.DB.prepare(
+            "DELETE FROM deck_sources WHERE deck_id = ? OR source_deck_id = ?"
+          ).bind(deckMatch[1], deckMatch[1]),
           env.DB.prepare("DELETE FROM decks WHERE id = ? AND user_id = ?").bind(deckMatch[1], auth.userId),
         ]);
       }
@@ -732,6 +884,9 @@ export default {
         env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(targetId),
         env.DB.prepare(
           "DELETE FROM deck_entries WHERE deck_id IN (SELECT id FROM decks WHERE user_id = ?)"
+        ).bind(targetId),
+        env.DB.prepare(
+          "DELETE FROM deck_sources WHERE deck_id IN (SELECT id FROM decks WHERE user_id = ?)"
         ).bind(targetId),
         env.DB.prepare("DELETE FROM decks WHERE user_id = ?").bind(targetId),
         env.DB.prepare("DELETE FROM users WHERE id = ?").bind(targetId),

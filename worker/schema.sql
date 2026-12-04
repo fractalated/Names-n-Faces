@@ -3,6 +3,7 @@
 -- live/production database, since the DROP TABLE statements below discard data.
 
 DROP TABLE IF EXISTS sessions;
+DROP TABLE IF EXISTS deck_sources;
 DROP TABLE IF EXISTS deck_entries;
 DROP TABLE IF EXISTS decks;
 DROP TABLE IF EXISTS master_students;
@@ -32,9 +33,19 @@ CREATE TABLE decks (
   id         TEXT PRIMARY KEY,
   user_id    TEXT NOT NULL,
   label      TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  is_combined INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX idx_decks_user ON decks(user_id);
+
+-- Which of the same user's decks a combined deck (is_combined = 1) draws
+-- its students from, live. A combined deck has no deck_entries of its own.
+CREATE TABLE deck_sources (
+  deck_id        TEXT NOT NULL,
+  source_deck_id TEXT NOT NULL,
+  PRIMARY KEY (deck_id, source_deck_id)
+);
+CREATE INDEX idx_deck_sources_source ON deck_sources(source_deck_id);
 
 CREATE TABLE deck_entries (
   id                TEXT PRIMARY KEY,

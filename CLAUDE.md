@@ -46,6 +46,9 @@ exception to "teachers never write to the shared database."
     Database for Updates" (re-link stale/unmatched entries — see below)
   - `deck-builder.html` / `deck-builder.js` — upload a name list, name the
     deck; matches names against the master database (all users)
+  - `deck-combine.html` / `deck-combine.js` — create (no `?d=`) or edit
+    (`?d=<id>`) a combined deck ("All Of My Students") by ticking which of
+    the user's own class decks it includes — see "Combined decks" below
   - `admin.html` / `admin.js` — **admin-only**: import/replace the whole
     master database from a roster PDF, add a single student, browse/edit/
     delete master students (including replacing or removing any student's
@@ -79,7 +82,8 @@ exception to "teachers never write to the shared database."
   - R2 bucket `names-n-faces-photos` stores photos (private — only ever
     served through the Worker's authenticated `/api/master/photo/:id`
     route, never public). D1 database `names-n-faces-db` stores `users`,
-    `sessions`, `master_students`, `decks`, and `deck_entries`.
+    `sessions`, `master_students`, `decks`, `deck_entries`, and
+    `deck_sources`.
 - **Branding**: the whole app uses LuHi (Lutheran High School) brand colors/
   type (`style.css`'s `:root` custom properties, cited from the LuHi Brand
   Standards doc kept in `assets/` — not tracked in git, see below). Every
@@ -513,6 +517,41 @@ Students. These are **not** rows in `decks`; they're reserved deck ids
 `deck.html` and `deck-view.html` both load cards through `loadDeckCards()`
 — don't call `/api/decks/:id/cards` directly from a page, or the built-in
 ids break there. No worker change was needed.
+
+## Combined decks ("All Of My Students")
+
+The built-in All Students / grade decks include students a teacher doesn't
+have, so a teacher can also combine their **own** class decks into one
+("+ Combine My Decks" on the home page, shown once they have 2+ class
+decks; default name "All Of My Students"; every deck pre-ticked on
+create). A combined deck is a `decks` row with `is_combined = 1` (migration
+0007) and **no `deck_entries`**; `deck_sources (deck_id, source_deck_id)`
+lists the decks it draws from. It is a live union, not a copy:
+`GET /api/decks/:id/cards` builds it on every read (`combinedDeckCards` in
+the worker), one card per student (`combinedCardKey`: bound master id, else
+normalized raw name), A–Z by last name. Adding a student to "3rd Period"
+later shows up in it with nothing to re-sync — same "every read is live"
+principle as the rest of the data model.
+
+- Sources must be the same user's ordinary decks (`validateSourceDecks`):
+  never another user's, never a built-in (those aren't rows), never another
+  combined deck (no nesting).
+- `GET /api/decks` returns `isCombined` and `sourceDeckIds`; a combined
+  deck's `entryCount` is its distinct-student count, computed with the same
+  `combinedCardKey` as the cards (an earlier SQL-only count disagreed with
+  the cards on whitespace differences in raw names — keep them on one key).
+- `PATCH /api/decks/:id` takes `label` and/or `sourceDeckIds` (the latter
+  only for a combined deck). The entry routes (add/remove/rebind) refuse a
+  combined deck (`is_combined = 0` in their ownership check); `deck-edit.html`
+  redirects a combined deck to `deck-combine.html`, and `deck.html`'s Edit
+  link goes there too (`isCombined` on the cards response).
+- Deleting a class deck also deletes its `deck_sources` rows — it just
+  drops out of any combined deck (the home page's confirm says so). Deleting
+  a combined deck never touches its source decks. Admin user deletion
+  removes the user's `deck_sources` too.
+- Find a Student's "In your 9th period" ignores combined decks naturally
+  (they have no entries), which is what we want — they'd only repeat the
+  class decks.
 
 ## Find a Student: deck membership
 

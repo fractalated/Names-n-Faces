@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Combine Decks — Names & Faces</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+  <div class="topbar">
+    <div class="topbar-title">
+      <a href="index.html" class="brand-link" title="Home">
+        <picture>
+          <source srcset="assets/logo-white.png" media="(prefers-color-scheme: dark)">
+          <img src="assets/logo-purple.png" alt="Lutheran High School" class="brand-mark">
+        </picture>
+      </a>
+      <div>
+        <h1 id="title">Combine Decks</h1>
+        <p class="subtitle">Pick which of your class decks to put together into one deck. A student in more than one of them shows up once.</p>
+      </div>
+    </div>
+    <div class="topbar-nav"><a href="index.html">&larr; Home</a></div>
+  </div>
+
+  <form id="combine-form" class="card">
+    <label for="combine-label">Deck Name</label>
+    <input type="text" id="combine-label" required>
+    <div style="height:14px;"></div>
+    <label>Include these decks</label>
+    <div class="source-deck-tools">
+      <button type="button" class="secondary" id="select-all">Select all</button>
+      <button type="button" class="secondary" id="select-none">Select none</button>
+    </div>
+    <div id="source-list" class="source-deck-list"><p>Loading your decks…</p></div>
+    <p class="subtitle" id="combine-total"></p>
+    <p class="subtitle">This deck stays up to date: a student you add to (or remove from) one of these decks later is added to (or removed from) this one too.</p>
+    <div class="error-msg" id="combine-error"></div>
+    <button type="submit" id="combine-submit">Create Deck</button>
+  </form>
+
+  <div class="card hidden" id="danger-zone" style="margin-top:28px; border-color:var(--danger);">
+    <h2 style="margin-top:0;">Danger Zone</h2>
+    <p class="subtitle">Deletes only this combined deck. The decks it draws from are not touched.</p>
+    <button class="danger" id="delete-deck-btn" type="button">Delete This Deck</button>
+  </div>
+</div>
+
+<script src="app.js"></script>
+<script src="deck-combine.js"></script>
+</body>
+</html>

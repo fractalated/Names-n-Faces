@@ -21,6 +21,12 @@ async function loadDeck() {
     return;
   }
   const data = await res.json();
+  // A combined deck has no students of its own to add/remove — it's edited
+  // by choosing which decks it draws from.
+  if (data.isCombined) {
+    location.replace(`deck-combine.html?d=${encodeURIComponent(deckId)}`);
+    return;
+  }
   currentLabel = data.label;
   document.getElementById("title").textContent = `Edit "${data.label}"`;
   document.getElementById("rename-input").value = data.label;
