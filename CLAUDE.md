@@ -315,7 +315,7 @@ Every route except `POST /api/login` and `POST /api/signup` requires
 token; D1's `sessions` table (migration 0006) stores only its SHA-256 hash
 as the row id, so a leaked database can't be replayed as logins.
 `requireAuth` looks the session up on every request and resolves it to
-`{userId, isAdmin, sessionId}`, reading `is_admin` fresh from `users` (an
+`{userId, isAdmin, isApproved, sessionId}`, reading `is_admin` and `is_approved` fresh from `users` (an
 admin change takes effect immediately, not at next login).
 
 This replaced stateless HMAC-signed tokens, which couldn't be revoked —
