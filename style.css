@@ -304,6 +304,8 @@ input[type="text"], input[type="password"], input[type="email"], select {
 .user-row { display: flex; justify-content: space-between; align-items: center; gap: 14px; font-family: var(--sans); }
 .user-row-email { font-weight: 600; }
 .user-row-meta { color: var(--muted); font-size: 0.85rem; margin-top: 2px; }
+.admin-badge.pending-badge { background: #b54708; color: #fff; }
+.user-row-actions { display: flex; gap: 8px; flex-shrink: 0; }
 .admin-badge { background: var(--accent); color: var(--accent-ink); font-family: var(--sans); font-size: 0.7rem; font-weight: 600; padding: 2px 7px; border-radius: 20px; vertical-align: middle; }
 
 /* Tighten vertical rhythm on phones so a whole flashcard (and other

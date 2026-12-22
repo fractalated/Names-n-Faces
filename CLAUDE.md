@@ -310,7 +310,8 @@ nobody can find is equivalent to no feature.
 ## Auth model
 
 Every route except `POST /api/login` and `POST /api/signup` requires
-`Authorization: Bearer <token>`. The token is a random 256-bit session
+`Authorization: Bearer <token>`, and (apart from `/api/me` and logout) an
+**approved** account — see "Account approval" below. The token is a random 256-bit session
 token; D1's `sessions` table (migration 0006) stores only its SHA-256 hash
 as the row id, so a leaked database can't be replayed as logins.
 `requireAuth` looks the session up on every request and resolves it to
@@ -325,6 +326,27 @@ the home page's "Log out of all devices" link, for a lost laptop), and the
 admin deleting an account deletes its sessions. Don't reintroduce a
 stateless token for convenience; revocability is the point, and it's what
 makes long "remember me" sessions acceptable.
+
+### Account approval
+
+**New accounts wait for an admin's approval before they can see anything**
+(`users.is_approved`, migration 0008). Signing up only proves someone can
+*type* an address on the school domain — nothing checks they own it — and
+students have addresses on that domain too, so without this anyone could
+sign up and see every student's name, grade and photo (found in a privacy
+audit, 2026-12-21). `requireAuth` reads `is_approved` fresh on every request
+(an admin is always approved), and until then the Worker answers only
+`/api/me`, `/api/logout` and `/api/logout-all`; everything else returns
+`403 {pending: true}` — no student data, photos, decks or OCR.
+The home page shows a "Waiting for approval" screen (`#pending-view`), and
+`apiFetch` sends a waiting account on any other page back to it. The admin
+approves (or removes access) on `users.html` (`PATCH /api/admin/users/:id`
+with `{isApproved}`); waiting accounts are listed first. Migration 0008
+approves every account that existed before it, so it's safe to apply
+before deploying the Worker. This is the "protected app" rule from Scott's
+student-data policy: data only behind a login **that only approved people
+get**. Don't add a route that skips this check, and don't auto-approve by
+email domain.
 
 **"Keep me signed in on this device"** (login/signup checkbox, unchecked
 by default — classroom computers are often shared): `remember:true` makes

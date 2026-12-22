@@ -57,6 +57,15 @@ async function apiFetch(path, opts = {}) {
     location.href = "index.html";
     throw new Error("Unauthorized");
   }
+  // An account still waiting for an admin's approval can't load anything
+  // but its own identity; the home page shows it a "waiting" screen.
+  if (res.status === 403) {
+    const body = await res.clone().json().catch(() => ({}));
+    if (body.pending) {
+      if (!/(^|\/)(index\.html)?$/.test(location.pathname)) location.href = "index.html";
+      throw new Error("Waiting for approval");
+    }
+  }
   return res;
 }
 

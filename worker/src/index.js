@@ -7,6 +7,8 @@ const REMEMBERED_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const SESSION_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
 const PBKDF2_ITERATIONS = 100000;
 const EMAIL_DOMAIN_RE = /^[^\s@]+@lhsparker\.org$/i;
+// The only routes an account still waiting for approval may use.
+const PENDING_ALLOWED_PATHS = new Set(["/api/me", "/api/logout", "/api/logout-all"]);
 
 function corsHeaders(env) {
   return {
@@ -78,7 +80,7 @@ async function requireAuth(request, env) {
   const sessionId = await hashSessionToken(token);
   const now = Date.now();
   const row = await env.DB.prepare(`
-    SELECT s.user_id, s.remember, s.last_used_at, u.is_admin
+    SELECT s.user_id, s.remember, s.last_used_at, u.is_admin, u.is_approved
     FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.id = ? AND s.expires_at > ?
   `).bind(sessionId, now).first();
@@ -89,7 +91,14 @@ async function requireAuth(request, env) {
       "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?"
     ).bind(now, now + REMEMBERED_SESSION_TTL_MS, sessionId).run();
   }
-  return { userId: row.user_id, isAdmin: !!row.is_admin, sessionId };
+  // An admin is always approved. is_approved is read fresh on every request,
+  // like is_admin, so approving (or revoking) an account takes effect at once.
+  return {
+    userId: row.user_id,
+    isAdmin: !!row.is_admin,
+    isApproved: !!row.is_admin || !!row.is_approved,
+    sessionId,
+  };
 }
 
 // ---------- password hashing (PBKDF2 via Web Crypto — no bcrypt/argon2 in Workers) ----------
@@ -310,7 +319,7 @@ export default {
       const id = crypto.randomUUID();
       const passwordHash = await hashPassword(password.toString());
       await env.DB.prepare(
-        "INSERT INTO users (id, email, password_hash, is_admin, created_at) VALUES (?, ?, ?, 0, ?)"
+        "INSERT INTO users (id, email, password_hash, is_admin, is_approved, created_at) VALUES (?, ?, ?, 0, 0, ?)"
       ).bind(id, normalizedEmail, passwordHash, Date.now()).run();
       const token = await createSession(env, id, remember === true);
       return json({ token }, 201, env);
@@ -334,6 +343,15 @@ export default {
       return json({ error: "Unauthorized" }, 401, env);
     }
 
+    // New accounts wait for an admin's approval (see "Account approval" in
+    // CLAUDE.md). Signing up only proves someone can type an address on the
+    // school domain, not that it's theirs, and students have addresses on
+    // that domain too. Until approved, an account can only see who it is and
+    // log out: no student names, photos, decks or OCR.
+    if (!auth.isApproved && !PENDING_ALLOWED_PATHS.has(pathname)) {
+      return json({ error: "Your account is waiting for approval by the site admin.", pending: true }, 403, env);
+    }
+
     // Ends just this device's session.
     if (pathname === "/api/logout" && request.method === "POST") {
       await env.DB.prepare("DELETE FROM sessions WHERE id = ?").bind(auth.sessionId).run();
@@ -348,7 +366,7 @@ export default {
 
     if (pathname === "/api/me" && request.method === "GET") {
       const row = await env.DB.prepare("SELECT email FROM users WHERE id = ?").bind(auth.userId).first();
-      return json({ email: row ? row.email : null, isAdmin: auth.isAdmin }, 200, env);
+      return json({ email: row ? row.email : null, isAdmin: auth.isAdmin, isApproved: auth.isApproved }, 200, env);
     }
 
     // ---------- Master student database (shared, admin-writable, everyone reads) ----------
@@ -859,7 +877,7 @@ export default {
     if (pathname === "/api/admin/users" && request.method === "GET") {
       if (!auth.isAdmin) return forbidden(env);
       const { results } = await env.DB.prepare(`
-        SELECT u.id, u.email, u.is_admin, u.created_at,
+        SELECT u.id, u.email, u.is_admin, u.is_approved, u.created_at,
           (SELECT COUNT(*) FROM decks WHERE decks.user_id = u.id) AS decks_count
         FROM users u ORDER BY u.created_at
       `).all();
@@ -867,6 +885,26 @@ export default {
     }
 
     const adminUserMatch = pathname.match(/^\/api\/admin\/users\/([\w-]+)$/);
+
+    // Approve an account, or take approval away again ({ isApproved: bool }).
+    if (adminUserMatch && request.method === "PATCH") {
+      if (!auth.isAdmin) return forbidden(env);
+      const targetId = adminUserMatch[1];
+      const { isApproved } = await request.json().catch(() => ({}));
+      if (typeof isApproved !== "boolean") {
+        return json({ error: "isApproved (true or false) is required" }, 400, env);
+      }
+      if (targetId === auth.userId) {
+        return json({ error: "You cannot change your own approval" }, 400, env);
+      }
+      const targetUser = await env.DB.prepare("SELECT id, is_admin FROM users WHERE id = ?").bind(targetId).first();
+      if (!targetUser) return json({ error: "Not found" }, 404, env);
+      if (targetUser.is_admin && !isApproved) {
+        return json({ error: "An admin account is always approved" }, 400, env);
+      }
+      await env.DB.prepare("UPDATE users SET is_approved = ? WHERE id = ?").bind(isApproved ? 1 : 0, targetId).run();
+      return json({ ok: true }, 200, env);
+    }
     if (adminUserMatch && request.method === "DELETE") {
       if (!auth.isAdmin) return forbidden(env);
       const targetId = adminUserMatch[1];
